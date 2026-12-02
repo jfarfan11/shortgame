@@ -407,7 +407,7 @@ font-family:var(--brand-font);text-decoration:underline;cursor:pointer;margin-to
 <h3 id="memberEditTitle">Add Approved Member</h3><div class="member-form-grid">
 <div><label>First Name</label><input id="mFirst"></div><div><label>Last Name</label><input id="mLast"></div><div><label>Phone</label><input id="mPhone" type="tel"></div><div><label>Email (optional)</label><input id="mEmail" type="email"></div><div><label>Membership Type</label><input id="mType" value="Sunset Club"></div><div><label>Status</label><select id="mStatus"><option value="active">Active</option><option value="inactive">Inactive</option></select></div></div>
 <div class="member-actions"><button id="memberSave" type="button">Save Member</button><button id="memberClear" type="button">Clear Form / Add New</button></div>
-<p class="member-note">Monthly roster reconciliation will be added after manual membership management is tested. Never upload member CSVs to GitHub.</p>
+<details id="duplicatePanel" style="margin:16px 0"><summary id="duplicateSummary" style="cursor:pointer;font-weight:bold">Potential Duplicates</summary><p class="hint">Matching names, phone numbers or emails. Review profiles before making changes.</p><button type="button" class="primary-btn" id="refreshDuplicates">Refresh Duplicate Check</button><div id="duplicateResults" class="member-results"></div></details><p class="member-note">Monthly roster reconciliation will be added after manual membership management is tested. Never upload member CSVs to GitHub.</p>
 </div><div id="memberMessage" class="member-note" role="status"></div><div class="member-actions"><button id="memberClose" type="button">Close</button></div></div>
 
 
@@ -479,7 +479,7 @@ font-family:var(--brand-font);text-decoration:underline;cursor:pointer;margin-to
 <button type="button" id="firstPinSave" class="primary-btn">Save my PIN</button>
 <button type="button" id="firstPinSignOut" class="settings-toggle" style="color:var(--cream);margin:14px 0 0">Sign Out Instead</button>
 </div></div>
-<div class="role-footer"><button class="role-pill" id="roleBtn">Front Desk</button></div><div class="device-footer" id="currentDeviceLabel" aria-live="polite">Device: Checking authorization...</div><div class="device-footer" id="buildVersion" style="margin-top:5px;opacity:.65;font-size:11px;">Build 2026.11.002</div>
+<div class="role-footer"><button class="role-pill" id="roleBtn">Front Desk</button></div><div class="device-footer" id="currentDeviceLabel" aria-live="polite">Device: Checking authorization...</div><div class="device-footer" id="buildVersion" style="margin-top:5px;opacity:.65;font-size:11px;">Build 2026.12.001</div>
 </div>
 
 <div id="inviteOnboarding" class="invite-onboard-backdrop" hidden role="dialog" aria-modal="true" aria-labelledby="inviteOnboardTitle">
@@ -538,7 +538,7 @@ const rpc = async (name, args={}) => {
   return data;
 };
 function dbTime(t){ return String(t||'').slice(0,5); }
-function bookingFromDb(r){return {id:r.reservation_id,time:dbTime(r.reservation_time),name:r.guest_name,phone:r.guest_phone||'',status:r.rate_type,price:Number(r.price),instructor:!!r.instructor};}
+function bookingFromDb(r){return {id:r.reservation_id,time:dbTime(r.reservation_time),name:r.guest_name,phone:formatPhone(r.guest_phone),status:r.rate_type,price:Number(r.price),instructor:!!r.instructor};}
 function currentDateKey(){return fmtDate(state.date);}
 async function verifyDevice(){
   workstationReady=false;
@@ -905,7 +905,7 @@ async function cancelSlot(timeStr){
 
 async function saveReservation(){
   const name=document.getElementById('fName').value.trim();
-  const phone=document.getElementById('fPhone').value.trim();
+  const phone=formatPhone(document.getElementById('fPhone').value);
   const instructor=document.getElementById('fInstructor').checked;
   const errEl=document.getElementById('formErr');errEl.textContent='';
   if(name.length<2){errEl.textContent='Enter a guest name (at least 2 characters).';return;}
@@ -944,36 +944,14 @@ document.getElementById('sPin').value = state.settings.managerPin;
 document.getElementById('sAdminPin').value = state.settings.adminPin;
 }
 
-// Manager access has a fixed five-minute limit. Only active typing in an
-// open manager form can delay logout, for up to 60 seconds after the last keystroke.
-// The workstation authorization token is independent and is never cleared here.
-let managerLastTypingAt = 0;
-let managerLogoutInProgress = false;
-function managerSessionStart(){
-  const value = Number(localStorage.getItem(MANAGER_SESSION_KEY));
-  return Number.isFinite(value) && value > 0 ? value : 0;
+// Five minutes of inactivity, not a fixed session duration.
+let managerLogoutInProgress=false;
+function managerSessionStart(){return Number(localStorage.getItem(MANAGER_SESSION_KEY))||0;}
+function startManagerSessionClock(){localStorage.setItem(MANAGER_SESSION_KEY,String(Date.now()));}
+function clearManagerSessionClock(){localStorage.removeItem(MANAGER_SESSION_KEY);}
+for(const event of ['pointerdown','pointermove','keydown','input','wheel','touchstart','scroll']){
+ document.addEventListener(event,e=>{if(e.isTrusted && state.role==='manager' && !managerLogoutInProgress && managerSessionStart() && !managerSessionExpired())startManagerSessionClock();}, {capture:true,passive:true});
 }
-function startManagerSessionClock(){
-  localStorage.setItem(MANAGER_SESSION_KEY, String(Date.now()));
-  managerLastTypingAt = 0;
-}
-function clearManagerSessionClock(){
-  localStorage.removeItem(MANAGER_SESSION_KEY);
-  managerLastTypingAt = 0;
-}
-function managerIsTyping(){
-  const active = document.activeElement;
-  if (!active || !active.matches('input:not([type="checkbox"]), textarea, select')) return false;
-  return ['bookForm', 'membershipPanel', 'settingsPanel'].some(id => {
-    const panel = document.getElementById(id);
-    return panel.style.display !== 'none' && panel.contains(active);
-  });
-}
-document.addEventListener('input', event => {
-  if (state.role === 'manager' && managerIsTyping() && event.isTrusted) {
-    managerLastTypingAt = Date.now();
-  }
-});
 async function endManagerSession(message='Manager session expired. Sign in again to use manager tools.'){
   if(managerLogoutInProgress)return;
   managerLogoutInProgress=true;
@@ -984,6 +962,7 @@ async function endManagerSession(message='Manager session expired. Sign in again
   document.getElementById('memberPassword').value='';
   document.getElementById('devicePassword').value='';
   document.getElementById('memberResults').replaceChildren();
+  document.getElementById('duplicateResults').replaceChildren();document.getElementById('duplicateSummary').textContent='Potential Duplicates';document.getElementById('duplicatePanel').open=false;clearMemberForm();
   document.getElementById('settingsPanel').style.display='none';
   document.getElementById('membershipPanel').style.display='none';
   document.getElementById('bookForm').style.display='none';
@@ -994,14 +973,7 @@ async function endManagerSession(message='Manager session expired. Sign in again
   catch(e) { console.error('Manager sign-out failed:',e); memberMsg('Manager session expired. Please reload if sign-out did not complete.'); }
   finally { managerLogoutInProgress=false; }
 }
-function managerSessionExpired(){
-  const started=managerSessionStart();
-  if(!started)return false;
-  const now=Date.now();
-  if(now-started < MANAGER_MAX_MS)return false;
-  // After five minutes, typing may postpone logout only while currently typing.
-  return !(managerIsTyping() && managerLastTypingAt >= started && now-managerLastTypingAt < MANAGER_TYPING_GRACE_MS);
-}
+function managerSessionExpired(){const last=managerSessionStart();return !!last && Date.now()-last>=MANAGER_MAX_MS;}
 async function enforceManagerTimeout(){
   if(!managerLogoutInProgress && managerSessionExpired()) await endManagerSession();
 }
@@ -1311,14 +1283,15 @@ let memberAuthenticated=false;
 function resetMemberBooking(){verifiedBookingMember=null;document.getElementById('fStatus').value='nonmember';document.getElementById('fStatusDisplay').value='Non-member (default)';document.getElementById('bookingMemberSearch').value='';document.getElementById('bookingMemberResults').replaceChildren();document.getElementById('bookingMemberSelected').textContent='';updatePriceLine();}
 function memberMsg(message){document.getElementById('memberMessage').textContent=message;}
 function phoneDigits(value){return String(value||'').replace(/\D/g,'');}
+function formatPhone(value){const raw=String(value||'').trim();let d=phoneDigits(raw);if(d.length===11&&d.startsWith('1'))d=d.slice(1);return d.length===10?d.replace(/^(\d{3})(\d{3})(\d{4})$/,'$1-$2-$3'):raw;}
+for(const id of ['mPhone','fPhone'])document.getElementById(id).addEventListener('blur',e=>{e.target.value=formatPhone(e.target.value);});
 function memberMatches(m,q){const term=q.toLowerCase();const digits=phoneDigits(q);return [m.first_name,m.last_name,`${m.first_name} ${m.last_name}`,m.email].some(v=>String(v||'').toLowerCase().includes(term)) || (digits.length>=3 && phoneDigits(m.phone).includes(digits));}
-async function findMembers(q){
-  if(!memberAuthenticated)throw new Error('Sign in as a membership manager first.');
-  const {data,error}=await supabaseClient.from('members').select('id,first_name,last_name,phone,email,membership_type,membership_status,lightspeed_ref').order('last_name').limit(1000);
-  if(error)throw error;
-  return (data||[]).filter(m=>memberMatches(m,q)).slice(0,25);
+async function loadMemberRoster(){
+ await checkMemberSession();if(!memberAuthenticated)throw new Error('Sign in as a membership manager first.');
+ const rows=[];for(let offset=0;;offset+=500){const {data,error}=await supabaseClient.from('members').select('id,first_name,last_name,phone,email,membership_type,membership_status,lightspeed_ref').order('id').range(offset,offset+499);if(error)throw error;rows.push(...(data||[]));if(!data||data.length<500)break;}return rows;
 }
-function showMatches(target,members,onPick){target.replaceChildren();if(!members.length){target.textContent='No matching members found.';return;}members.forEach(m=>{const b=document.createElement('button');b.type='button';b.className='member-result';b.textContent=`${m.first_name} ${m.last_name} · ${m.phone||'No phone'} · ${m.membership_status||'Unknown'} · ${m.membership_type||''}`;b.onclick=()=>onPick(m);target.appendChild(b);});}
+async function findMembers(q){return (await loadMemberRoster()).filter(m=>memberMatches(m,q)).sort((a,b)=>String(a.last_name).localeCompare(String(b.last_name))).slice(0,25);}
+function showMatches(target,members,onPick){target.replaceChildren();if(!members.length){target.textContent='No matching members found.';return;}members.forEach(m=>{const b=document.createElement('button');b.type='button';b.className='member-result';b.textContent=`${m.first_name} ${m.last_name} · ${formatPhone(m.phone)||'No phone'} · ${m.membership_status||'Unknown'} · ${m.membership_type||''}`;b.onclick=()=>onPick(m);target.appendChild(b);});}
 async function checkMemberSession(){if(managerSessionExpired()){await endManagerSession();return;}const {data}=await supabaseClient.auth.getSession();if(!data?.session){memberAuthenticated=false;return;}if(!managerSessionStart()){memberAuthenticated=false;await supabaseClient.auth.signOut();return;}const {data:ok,error}=await supabaseClient.rpc('is_membership_manager');memberAuthenticated=!error && ok===true;}
 // A PIN is offered only after this browser has completed email/password verification.
 // Binding is scoped to the current authorized workstation credential.
@@ -1359,14 +1332,14 @@ document.getElementById('pinLoginBtn').onclick=async()=>{
     startManagerSessionClock();await checkMemberSession();
     if(!memberAuthenticated){clearManagerSessionClock();await supabaseClient.auth.signOut();throw new Error('Manager access not available.');}
      // Never enroll an account from PIN-only authentication.
-     setRole('manager');updateMemberAuthUI();memberMsg('Manager signed in. Session expires after 5 minutes unless actively typing.');await showFirstPinSetupIfNeeded();
+     setRole('manager');updateMemberAuthUI();memberMsg('Manager signed in. Signs out after 5 minutes of inactivity.');await showFirstPinSetupIfNeeded();if(memberAuthenticated)refreshDuplicates();
   }catch(e){message.textContent=e.message;}
   finally{btn.disabled=false;}
 };
 function updateMemberAuthUI(){document.getElementById('memberLoginArea').style.display=memberAuthenticated?'none':'block';document.getElementById('memberAdminArea').style.display=memberAuthenticated?'block':'none';document.getElementById('managerRecoveryArea').style.display=memberAuthenticated?'none':'block';document.getElementById('bookingMemberLookup').style.display=document.getElementById('bookForm').style.display==='none'?'none':'block';}
-document.getElementById('membershipToggle').onclick=async()=>{const panel=document.getElementById('membershipPanel');panel.style.display=panel.style.display==='none'?'block':'none';if(panel.style.display!=='none'){document.getElementById('settingsPanel').style.display='none';await checkMemberSession();updateMemberAuthUI();}syncManagerToolButtons();};
+document.getElementById('membershipToggle').onclick=async()=>{const panel=document.getElementById('membershipPanel');panel.style.display=panel.style.display==='none'?'block':'none';if(panel.style.display!=='none'){document.getElementById('settingsPanel').style.display='none';await checkMemberSession();updateMemberAuthUI();if(memberAuthenticated)refreshDuplicates();}syncManagerToolButtons();};
 document.getElementById('memberClose').onclick=()=>{document.getElementById('membershipPanel').style.display='none';syncManagerToolButtons();};
-document.getElementById('memberLogin').onclick=async()=>{memberMsg('Signing in...');const email=document.getElementById('memberEmail').value.trim(),password=document.getElementById('memberPassword').value;try{const {error}=await supabaseClient.auth.signInWithPassword({email,password});document.getElementById('memberPassword').value='';if(error)throw error;startManagerSessionClock();await checkMemberSession();if(!memberAuthenticated){clearManagerSessionClock();await supabaseClient.auth.signOut();throw new Error('This account is not authorized for membership management.');}const {data:identity}=await supabaseClient.auth.getUser();if(!identity?.user?.id)throw new Error('Could not verify account identity.');localStorage.setItem(VERIFIED_MANAGER_KEY,JSON.stringify({id:identity.user.id,device:workstationToken}));displayPinManagerChoice();setRole('manager');updateMemberAuthUI();memberMsg('Manager signed in. Session expires in 5 minutes unless actively typing.');await showFirstPinSetupIfNeeded();}catch(e){memberMsg(e.message);}};
+document.getElementById('memberLogin').onclick=async()=>{memberMsg('Signing in...');const email=document.getElementById('memberEmail').value.trim(),password=document.getElementById('memberPassword').value;try{const {error}=await supabaseClient.auth.signInWithPassword({email,password});document.getElementById('memberPassword').value='';if(error)throw error;startManagerSessionClock();await checkMemberSession();if(!memberAuthenticated){clearManagerSessionClock();await supabaseClient.auth.signOut();throw new Error('This account is not authorized for membership management.');}const {data:identity}=await supabaseClient.auth.getUser();if(!identity?.user?.id)throw new Error('Could not verify account identity.');localStorage.setItem(VERIFIED_MANAGER_KEY,JSON.stringify({id:identity.user.id,device:workstationToken}));displayPinManagerChoice();setRole('manager');updateMemberAuthUI();memberMsg('Manager signed in. Signs out after 5 minutes of inactivity.');await showFirstPinSetupIfNeeded();if(memberAuthenticated)refreshDuplicates();}catch(e){memberMsg(e.message);}};
 document.getElementById('memberLogout').onclick=async()=>{await endManagerSession('Manager signed out.');};
 document.getElementById('managerSignOut').onclick=async()=>{await endManagerSession('Manager signed out.');};
 document.getElementById('saveMyManagerPin').onclick=async()=>{
@@ -1434,8 +1407,14 @@ document.getElementById('firstPinSave').onclick=async()=>{
 
 function clearMemberForm(){editingMemberId=null;['mFirst','mLast','mPhone','mEmail'].forEach(id=>document.getElementById(id).value='');document.getElementById('mType').value='Sunset Club';document.getElementById('mStatus').value='active';document.getElementById('memberEditTitle').textContent='Add Approved Member';}
 document.getElementById('memberClear').onclick=clearMemberForm;
-document.getElementById('memberSearch').oninput=()=>{clearTimeout(memberSearchTimer);const q=document.getElementById('memberSearch').value.trim();if(q.length<2){document.getElementById('memberResults').replaceChildren();return;}memberSearchTimer=setTimeout(async()=>{try{showMatches(document.getElementById('memberResults'),await findMembers(q),m=>{editingMemberId=m.id;document.getElementById('mFirst').value=m.first_name||'';document.getElementById('mLast').value=m.last_name||'';document.getElementById('mPhone').value=m.phone||'';document.getElementById('mEmail').value=m.email||'';document.getElementById('mType').value=m.membership_type||'';document.getElementById('mStatus').value=m.membership_status||'active';document.getElementById('memberEditTitle').textContent='Edit Member';memberMsg('Editing selected member.');});}catch(e){memberMsg(e.message);}},250);};
-document.getElementById('memberSave').onclick=async()=>{if(!memberAuthenticated)return memberMsg('Sign in first.');const first_name=document.getElementById('mFirst').value.trim(),last_name=document.getElementById('mLast').value.trim();if(!first_name||!last_name)return memberMsg('First and last name required.');const payload={first_name,last_name,phone:document.getElementById('mPhone').value.trim()||null,email:document.getElementById('mEmail').value.trim()||null,membership_type:document.getElementById('mType').value.trim(),membership_status:document.getElementById('mStatus').value,updated_at:new Date().toISOString()};try{let response;if(editingMemberId){response=await supabaseClient.from('members').update(payload).eq('id',editingMemberId).select('id').single();}else{response=await supabaseClient.from('members').insert({...payload,source:'manual',manually_verified:true}).select('id').single();}if(response.error)throw response.error;clearMemberForm();document.getElementById('memberSearch').value='';document.getElementById('memberResults').replaceChildren();memberMsg('Member saved successfully.');}catch(e){memberMsg('Save failed: '+e.message);}};
+function editMember(m){editingMemberId=m.id;for(const [id,key] of [['mFirst','first_name'],['mLast','last_name'],['mPhone','phone'],['mEmail','email'],['mType','membership_type'],['mStatus','membership_status']])document.getElementById(id).value=key==='phone'?formatPhone(m[key]):m[key]||'';document.getElementById('memberEditTitle').textContent='Edit Member';memberMsg('Editing selected member.');document.getElementById('memberEditTitle').scrollIntoView({block:'center'});}
+const nameKey=m=>[m.first_name,m.last_name].map(v=>String(v||'').trim().replace(/\s+/g,' ').toLowerCase()).join(' ');
+const phoneKey=m=>phoneDigits(formatPhone(m.phone));
+const emailKey=m=>String(m.email||'').trim().toLowerCase();
+async function refreshDuplicates(){const target=document.getElementById('duplicateResults');target.textContent='Checking roster...';try{const rows=await loadMemberRoster();if(!memberAuthenticated)return;target.replaceChildren();let count=0;for(const [label,key] of [['Matching Name',nameKey],['Matching Phone',phoneKey],['Matching Email',emailKey]]){const groups=new Map();for(const m of rows){const k=key(m);if(!k.trim()||(label==='Matching Phone'&&k.length<7))continue;if(!groups.has(k))groups.set(k,[]);groups.get(k).push(m);}for(const group of groups.values()){if(group.length<2)continue;count++;const heading=document.createElement('p');heading.textContent=label+' ('+group.length+' Profiles)';target.appendChild(heading);const box=document.createElement('div');showMatches(box,group,editMember);target.appendChild(box);}}document.getElementById('duplicateSummary').textContent=count+' Potential Duplicate Groups';if(!count)target.textContent='No potential duplicates found.';}catch(e){target.textContent='Duplicate check failed: '+e.message;}}
+document.getElementById('refreshDuplicates').onclick=refreshDuplicates;
+document.getElementById('memberSearch').oninput=()=>{clearTimeout(memberSearchTimer);const q=document.getElementById('memberSearch').value.trim();if(q.length<2){document.getElementById('memberResults').replaceChildren();return;}memberSearchTimer=setTimeout(async()=>{try{const rows=await findMembers(q);if(memberAuthenticated&&document.getElementById('memberSearch').value.trim()===q)showMatches(document.getElementById('memberResults'),rows,editMember);}catch(e){memberMsg(e.message);}},250);};
+document.getElementById('memberSave').onclick=async()=>{const btn=document.getElementById('memberSave');if(btn.disabled)return;btn.disabled=true;try{await checkMemberSession();if(!memberAuthenticated)throw new Error('Sign in first.');const first_name=document.getElementById('mFirst').value.trim(),last_name=document.getElementById('mLast').value.trim();if(!first_name||!last_name)throw new Error('First and last name required.');const payload={first_name,last_name,phone:formatPhone(document.getElementById('mPhone').value)||null,email:document.getElementById('mEmail').value.trim()||null,membership_type:document.getElementById('mType').value.trim(),membership_status:document.getElementById('mStatus').value,updated_at:new Date().toISOString()};const id=editingMemberId;if(!id){const matches=(await loadMemberRoster()).filter(m=>nameKey(m)===nameKey(payload));if(matches.length&&!await siteConfirm('Existing member profile(s) with this name:\n'+matches.map(m=>m.first_name+' '+m.last_name+' · '+(formatPhone(m.phone)||'No phone')+' · '+m.membership_status).join('\n')+'\n\nAre you sure you want to create a new profile?'))return;}await checkMemberSession();if(!memberAuthenticated)throw new Error('Session expired.');const response=id?await supabaseClient.from('members').update(payload).eq('id',id).select('id').single():await supabaseClient.from('members').insert({...payload,source:'manual',manually_verified:true}).select('id').single();if(response.error)throw response.error;clearMemberForm();document.getElementById('memberSearch').value='';document.getElementById('memberResults').replaceChildren();memberMsg('Member saved successfully.');await refreshDuplicates();}catch(e){memberMsg('Save failed: '+e.message);}finally{btn.disabled=false;}};
 document.getElementById('bookingMemberSearch').oninput=()=>{
   resetVerifiedSelectionOnly();clearTimeout(memberSearchTimer);
   const q=document.getElementById('bookingMemberSearch').value.trim();
@@ -1447,7 +1426,7 @@ document.getElementById('bookingMemberSearch').oninput=()=>{
       showMatches(document.getElementById('bookingMemberResults'),normalized,m=>{
         verifiedBookingMember=m;
         document.getElementById('fName').value=`${m.first_name} ${m.last_name}`;
-        document.getElementById('fPhone').value=m.phone||'';
+        document.getElementById('fPhone').value=formatPhone(m.phone);
         document.getElementById('bookingMemberSelected').textContent='Active member verified — member rate applied';
         document.getElementById('bookingMemberResults').replaceChildren();updatePriceLine();
       });
@@ -1577,7 +1556,7 @@ if(await prepareInvitation())return;
 await verifyDevice();
 try{await loadSettings();}catch(e){console.error('Settings unavailable',e);}
 await checkMemberSession();
-if(memberAuthenticated){setRole('manager');await showFirstPinSetupIfNeeded();}
+if(memberAuthenticated){setRole('manager');await showFirstPinSetupIfNeeded();if(memberAuthenticated)refreshDuplicates();}
 updateMemberAuthUI();
 await loadReservations();
 await refreshPinManagerList();
